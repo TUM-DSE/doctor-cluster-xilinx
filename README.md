@@ -48,10 +48,17 @@ doctor-cluster-xilinx.lib.mkXilinxContext {
 }
 ```
 
-The Xilinx shell and the driver kernels are always built from doctor-cluster-config's nixpkgs, so
-they match what the cluster runs. Your own `pkgs` does not change them, which is why the functions
-only take `system`. `mkXilinxContext`, `mkXilinxShell` and `mkDriverKernels` still accept `pkgs`
-so older callers keep working, but it is only used to find the system.
+The driver kernels come from doctor-cluster-config, so drivers match the kernels the hosts run.
+The Xilinx shell is built from this flake's own `nixpkgs` input, pinned in `flake.nix`. Every
+FPGA image build takes the shell as an input, so updating doctor-cluster-config only rebuilds
+drivers and host tools, not images. Bumping the shell's nixpkgs is a separate, deliberate step
+that rebuilds images. The `xilinx-shell-independent-of-cluster-config` check enforces this.
+Consumers should not make this flake's `nixpkgs` follow another input, or the shell changes with
+it.
+
+Your own `pkgs` changes neither the shell nor the kernels, which is why the functions only take
+`system`. `mkXilinxContext`, `mkXilinxShell` and `mkDriverKernels` still accept `pkgs` so older
+callers keep working, but it is only used to find the system.
 
 Only `x86_64-linux` is supported.
 
@@ -180,7 +187,7 @@ on Amy, Clara, and Rose:
 | `amy.v80` | `0000:81:00.0` | `XFL1A3A2MN3U` |
 | `clara.u280` | `0000:e1:00.0` | `21770327N021` |
 | `rose.u280` | `0000:e1:00.0` | `217702174005` |
-| `rose.v80` | `0000:c1:00.0` | `XFL1EZVSAG4S` |
+| `rose.v80` | `0000:81:00.0` | `XFL1EZVSAG4S` |
 | `xavier.agilex7` | none | `AGIPCIe8020401` |
 
 Xavier's Agilex 7 development kit is only connected over JTAG so far. `jtagconfig` lists its

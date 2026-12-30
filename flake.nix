@@ -2,8 +2,12 @@
   description = "Doctor cluster Xilinx site facts for FPGA/Coyote projects";
 
   inputs = {
+    # Host kernels and NixOS configurations for driver builds.
     doctor-cluster-config.url = "github:TUM-DSE/doctor-cluster-config";
-    nixpkgs.follows = "doctor-cluster-config/nixpkgs";
+    # Builds the Xilinx shell, which every FPGA image build takes as an input. It is pinned on
+    # its own so that updating doctor-cluster-config does not rebuild images. Bump it on purpose.
+    # This is the nixpkgs of doctor-cluster-config a6f9e29.
+    nixpkgs.url = "git+https://github.com/TUM-DSE/nixpkgs.git?ref=nixos-26.05-backports&rev=9cbe23d8b165b1ad0294d83ef2fa5fa2bc610923&shallow=1";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
@@ -15,13 +19,14 @@
       ...
     }:
     let
-      doctorXilinxLib = import ./lib { inherit doctor-cluster-config; };
+      doctorXilinxLib = import ./lib { inherit doctor-cluster-config nixpkgs; };
       systems = [ "x86_64-linux" ];
     in
     flake-utils.lib.eachSystem systems (
       system:
       let
         pkgs = import nixpkgs { inherit system; };
+        inherit (nixpkgs) lib;
         doctorContext = doctorXilinxLib.mkXilinxContext { inherit system; };
       in
       {
@@ -38,7 +43,7 @@
             test "${doctorContext.boards.agilex7.quartusVersion}" = "24.1"
             test "${doctorContext.quartusShareRoot}" = "/share/intel-fpga/tools"
             test "${doctorContext.hosts.rose.fpgas.u280.bdf}" = "0000:e1:00.0"
-            test "${doctorContext.hosts.rose.fpgas.v80.bdf}" = "0000:c1:00.0"
+            test "${doctorContext.hosts.rose.fpgas.v80.bdf}" = "0000:81:00.0"
             test "${doctorContext.hosts.amy.fpgas.v80.bdf}" = "0000:81:00.0"
             test "${builtins.toString (doctorContext.hosts.clara.fpgas ? v80)}" = ""
             stale_hardware_facts() {
@@ -131,6 +136,35 @@
             EOF
             touch $out
           '';
+
+          # The Xilinx shell must not depend on doctor-cluster-config, so that updating it does not
+          # rebuild FPGA images. The driver kernels must still come from it.
+          xilinx-shell-independent-of-cluster-config =
+            let
+              stubKernel = "doctor-cluster-config-rose-kernel";
+              stubClusterConfig = {
+                nixosConfigurations.rose = {
+                  pkgs.stdenv.hostPlatform.system = system;
+                  config.boot.kernelPackages.kernel = stubKernel;
+                };
+              };
+              stubContext =
+                (import ./lib {
+                  inherit nixpkgs;
+                  doctor-cluster-config = stubClusterConfig;
+                }).mkXilinxContext
+                  { inherit system; };
+              drvPathOf = drv: builtins.unsafeDiscardStringContext drv.drvPath;
+            in
+            assert lib.assertMsg (
+              drvPathOf stubContext.xilinxShell == drvPathOf doctorContext.xilinxShell
+            ) "xilinx-shell changes with doctor-cluster-config";
+            assert lib.assertMsg (
+              stubContext.driverKernels == { rose = stubKernel; }
+            ) "driver kernels do not come from doctor-cluster-config";
+            pkgs.runCommand "doctor-cluster-xilinx-shell-independent-of-cluster-config" { } ''
+              touch $out
+            '';
 
           xilinx-shell-lscpu = pkgs.runCommand "doctor-cluster-xilinx-shell-lscpu" { } ''
             ${doctorContext.xilinxShell}/bin/xilinx-shell -c '

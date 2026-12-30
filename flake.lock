@@ -608,14 +608,29 @@
         "url": "https://github.com/TUM-DSE/nixpkgs.git"
       }
     },
+    "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1798444909,
+        "narHash": "sha256-n0OfnOjlJO1VkKT4dc1nHlzcTBUNK7sHCV8xlTH9thU=",
+        "ref": "nixos-26.05-backports",
+        "rev": "9cbe23d8b165b1ad0294d83ef2fa5fa2bc610923",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/TUM-DSE/nixpkgs.git"
+      },
+      "original": {
+        "ref": "nixos-26.05-backports",
+        "rev": "9cbe23d8b165b1ad0294d83ef2fa5fa2bc610923",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/TUM-DSE/nixpkgs.git"
+      }
+    },
     "root": {
       "inputs": {
         "doctor-cluster-config": "doctor-cluster-config",
         "flake-utils": "flake-utils",
-        "nixpkgs": [
-          "doctor-cluster-config",
-          "nixpkgs"
-        ]
+        "nixpkgs": "nixpkgs_2"
       }
     },
     "rust-analyzer-src": {

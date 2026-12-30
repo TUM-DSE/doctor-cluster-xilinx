@@ -1,7 +1,9 @@
-{ doctor-cluster-config }:
+# `nixpkgs` builds the Xilinx shell. `doctor-cluster-config` provides the host kernels and
+# NixOS configurations.
+{ doctor-cluster-config, nixpkgs }:
 
 let
-  lib = doctor-cluster-config.inputs.nixpkgs.lib;
+  lib = nixpkgs.lib;
 
   xilinxShareRoot = "/share/xilinx";
 
@@ -133,7 +135,7 @@ let
           hwServerPort = "3121";
         };
         v80 = mkV80 {
-          bdf = "0000:c1:00.0";
+          bdf = "0000:81:00.0";
           jtagTarget = "XFL1EZVSAG4SA";
           hwServerPort = "3122";
           csServerPort = "3042";
@@ -152,7 +154,8 @@ let
     };
   };
 
-  # Everything is built from doctor-cluster-config's nixpkgs. `pkgs` only gives the system.
+  # `pkgs` only gives the system. The Xilinx shell is built from this flake's own nixpkgs and the
+  # driver kernels come from doctor-cluster-config.
   resolveSystem =
     fn:
     {
@@ -167,6 +170,8 @@ let
     else
       throw "doctor-cluster-xilinx: ${fn} needs a `system` argument";
 
+  # Built only from this flake's nixpkgs, so updating doctor-cluster-config does not change it
+  # and does not rebuild the FPGA images that take it as an input.
   mkXilinxShell =
     {
       pkgs ? null,
@@ -176,18 +181,17 @@ let
     }@args:
     let
       system = resolveSystem "mkXilinxShell" args;
-      doctorPackages = doctor-cluster-config.packages.${system} or { };
-      doctorPkgs = doctor-cluster-config.inputs.nixpkgs.legacyPackages.${system};
-      sandboxLscpu = doctorPkgs.writeShellScriptBin "lscpu" ''
+      shellPkgs = nixpkgs.legacyPackages.${system};
+      sandboxLscpu = shellPkgs.writeShellScriptBin "lscpu" ''
         if [ -r /sys/devices/system/cpu/possible ]; then
-          exec ${doctorPkgs.util-linux}/bin/lscpu "$@"
+          exec ${shellPkgs.util-linux}/bin/lscpu "$@"
         fi
 
         if [ "$#" -ne 0 ]; then
-          exec ${doctorPkgs.util-linux}/bin/lscpu "$@"
+          exec ${shellPkgs.util-linux}/bin/lscpu "$@"
         fi
 
-        cpu_count="$(${doctorPkgs.coreutils}/bin/nproc 2>/dev/null || printf '1')"
+        cpu_count="$(${shellPkgs.coreutils}/bin/nproc 2>/dev/null || printf '1')"
         if [ "$cpu_count" -lt 1 ]; then
           cpu_count=1
         fi
@@ -200,7 +204,7 @@ let
         let
           upstreamTargetPkgs = args.targetPkgs or (_: [ ]);
         in
-        doctorPkgs.buildFHSEnv (
+        shellPkgs.buildFHSEnv (
           args
           // {
             targetPkgs =
@@ -208,18 +212,15 @@ let
               upstreamTargetPkgs fhsPkgs
               ++ [
                 fhsPkgs.util-linux
-                (doctorPkgs.lib.hiPrio sandboxLscpu)
+                (shellPkgs.lib.hiPrio sandboxLscpu)
               ];
           }
         );
     in
-    if !(doctorPackages ? xilinx-env) then
-      throw "doctor-cluster-xilinx: doctor-cluster-config does not provide packages.${system}.xilinx-env"
-    else
-      doctorPackages.xilinx-env.override {
-        inherit xilinxName runScript;
-        buildFHSEnv = buildXilinxFHSEnv;
-      };
+    shellPkgs.callPackage ./xilinx-env.nix {
+      inherit xilinxName runScript;
+      buildFHSEnv = buildXilinxFHSEnv;
+    };
 
   mkDriverKernels =
     {
