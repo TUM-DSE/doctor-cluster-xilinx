@@ -54,6 +54,52 @@ let
     };
   };
 
+  # PCIe and console facts of one FPGA. Unset facts are unknown.
+  # - rootPort: the PCIe port directly above the FPGA.
+  # - rescanMethod: how hot-reset rediscovers the FPGA after programming.
+  #   "endpoint" removes the endpoint and rescans the port's bus. "root-port"
+  #   removes the port and rescans its parent bus, which also resizes the port's
+  #   windows for new BARs. Only set "root-port" when nothing else sits behind the port.
+  # - uarts: the board's USB UARTs, `{ device; role; }`. `role` is set where known.
+  # - expectedDriver: the kernel driver the FPGA is normally bound to, for checking
+  #   that its binding did not change.
+  pcieFacts =
+    {
+      rootPort ? null,
+      rescanMethod ? null,
+      uarts ? null,
+      expectedDriver ? null,
+    }:
+    assert lib.assertMsg (lib.elem rescanMethod [
+      null
+      "endpoint"
+      "root-port"
+    ]) "doctor-cluster-xilinx: unknown rescanMethod ${toString rescanMethod}";
+    assert lib.assertMsg (
+      rescanMethod != "root-port" || rootPort != null
+    ) "doctor-cluster-xilinx: rescanMethod root-port needs rootPort";
+    lib.optionalAttrs (rootPort != null) { inherit rootPort; }
+    // lib.optionalAttrs (rescanMethod != null) { inherit rescanMethod; }
+    // lib.optionalAttrs (uarts != null) { inherit uarts; }
+    // lib.optionalAttrs (expectedDriver != null) { inherit expectedDriver; };
+
+  # The USB UARTs of a Xilinx board's FTDI cable, by serial. Interface 0 is JTAG.
+  usbUarts =
+    serial: roles:
+    map
+      (
+        interface:
+        {
+          device = "/dev/serial/by-id/usb-Xilinx_${serial}-if0${toString interface}-port0";
+        }
+        // lib.optionalAttrs (roles ? ${toString interface}) { role = roles.${toString interface}; }
+      )
+      [
+        1
+        2
+        3
+      ];
+
   mkU280 =
     {
       bdf,
@@ -62,7 +108,8 @@ let
       ipAddrHex,
       jtagTarget ? null,
       hwServerPort ? null,
-    }:
+      ...
+    }@args:
     boards.u280
     // {
       inherit bdf;
@@ -73,7 +120,17 @@ let
       };
     }
     // lib.optionalAttrs (jtagTarget != null) { inherit jtagTarget; }
-    // lib.optionalAttrs (hwServerPort != null) { inherit hwServerPort; };
+    // lib.optionalAttrs (hwServerPort != null) { inherit hwServerPort; }
+    // pcieFacts (
+      removeAttrs args [
+        "bdf"
+        "mac"
+        "ipAddr"
+        "ipAddrHex"
+        "jtagTarget"
+        "hwServerPort"
+      ]
+    );
 
   mkV80 =
     {
@@ -81,14 +138,23 @@ let
       jtagTarget ? null,
       hwServerPort ? null,
       csServerPort ? null,
-    }:
+      ...
+    }@args:
     boards.v80
     // {
       inherit bdf;
     }
     // lib.optionalAttrs (jtagTarget != null) { inherit jtagTarget; }
     // lib.optionalAttrs (hwServerPort != null) { inherit hwServerPort; }
-    // lib.optionalAttrs (csServerPort != null) { inherit csServerPort; };
+    // lib.optionalAttrs (csServerPort != null) { inherit csServerPort; }
+    // pcieFacts (
+      removeAttrs args [
+        "bdf"
+        "jtagTarget"
+        "hwServerPort"
+        "csServerPort"
+      ]
+    );
 
   mkAgilex7 =
     {
@@ -99,7 +165,30 @@ let
     // lib.optionalAttrs (bdf != null) { inherit bdf; }
     // lib.optionalAttrs (jtagTarget != null) { inherit jtagTarget; };
 
-  hosts = {
+  # Every FPGA also gets `otherFpgas`: the host's other FPGAs with a BDF, as
+  # `{ name; bdf; expectedDriver; }` (`expectedDriver` where known).
+  withOtherFpgas =
+    host:
+    host
+    // {
+      fpgas = lib.mapAttrs (
+        fpgaName: fpga:
+        fpga
+        // {
+          otherFpgas = lib.mapAttrsToList (
+            otherName: other:
+            {
+              name = otherName;
+              inherit (other) bdf;
+            }
+            // lib.optionalAttrs (other ? expectedDriver) { inherit (other) expectedDriver; }
+          ) (lib.filterAttrs (otherName: other: otherName != fpgaName && other ? bdf) host.fpgas);
+        }
+      ) host.fpgas;
+    };
+
+  # PCIe topology and UARTs of amy and rose were checked read-only on 2026-12-30.
+  hosts = lib.mapAttrs (_: withOtherFpgas) {
     amy = {
       defaultFpga = "u280";
       fpgas.u280 = mkU280 {
@@ -107,9 +196,15 @@ let
         ipAddr = "10.0.0.1";
         ipAddrHex = "0x0A000001";
         mac = "00:0A:35:0E:24:D6";
+        rootPort = "0000:e0:03.1";
+        uarts = usbUarts "A-U280-P32G_21770327N005" { };
+        # Another user's driver.
+        expectedDriver = "loom_coyote";
       };
       fpgas.v80 = mkV80 {
         bdf = "0000:81:00.0";
+        rootPort = "0000:80:01.1";
+        uarts = usbUarts "A-V80_XFL1A3A2MN3U" { "2" = "uart0"; };
       };
     };
 
@@ -133,12 +228,19 @@ let
           mac = "00:0A:35:0E:24:E6";
           jtagTarget = "217702174005A";
           hwServerPort = "3121";
+          rootPort = "0000:e0:03.1";
+          uarts = usbUarts "A-U280-P32G_217702174005" { };
+          # Bound to another user's loom_coyote before, unbound on 2026-12-30.
         };
         v80 = mkV80 {
           bdf = "0000:81:00.0";
           jtagTarget = "XFL1EZVSAG4SA";
           hwServerPort = "3122";
           csServerPort = "3042";
+          rootPort = "0000:80:01.1";
+          # Images with other BARs leave a BAR unassigned after an endpoint rescan.
+          rescanMethod = "root-port";
+          uarts = usbUarts "A-V80_XFL1EZVSAG4S" { "2" = "uart0"; };
         };
       };
     };
@@ -294,6 +396,12 @@ let
                 ${lib.optionalString (
                   fpga ? csServerPort
                 ) "export COYOTE_NIX_CS_SERVER_PORT=${lib.escapeShellArg fpga.csServerPort}"}
+                ${lib.optionalString (
+                  fpga ? rootPort
+                ) "export FPGA_ROOT_PORT=${lib.escapeShellArg fpga.rootPort}"}
+                ${lib.optionalString (
+                  fpga ? rescanMethod
+                ) "export FPGA_NIX_HOT_RESET_RESCAN_METHOD=${lib.escapeShellArg fpga.rescanMethod}"}
                 ;;
             '') host.fpgas
           ) hosts
@@ -307,6 +415,7 @@ let
       unset FPGA_VENDOR FPGA_BDF FPGA_PART_HINT TARGET_PLATFORM
       unset COYOTE_NIX_TARGET_PLATFORM COYOTE_NIX_PLATFORM
       unset FPGA_JTAG_TARGET COYOTE_NIX_HW_SERVER_PORT COYOTE_NIX_CS_SERVER_PORT HW_SERVER_PORT
+      unset FPGA_ROOT_PORT FPGA_NIX_HOT_RESET_RESCAN_METHOD
       doctor_cluster_xilinx_host="''${DOCTOR_CLUSTER_XILINX_HOST:-$(hostname -s 2>/dev/null || hostname 2>/dev/null || true)}"
       doctor_cluster_xilinx_fpga="''${FDEV_NAME:-}"
       case "$doctor_cluster_xilinx_host:$doctor_cluster_xilinx_fpga" in
