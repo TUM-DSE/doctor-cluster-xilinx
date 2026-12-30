@@ -160,7 +160,18 @@ Coyote does not support Intel FPGAs, so `agilex7` has no Coyote platform fields.
 
 ## Host facts
 
-`hostFpgaEnvShellFragment` is a shell fragment for dev shells. At shell-entry time it detects the short hostname and current `FDEV_NAME`, clears inherited inventory-derived hardware facts, and then exports the matching Doctor host facts such as `FPGA_VENDOR`, `FPGA_BDF`, `FPGA_PART_HINT`, `TARGET_PLATFORM`, `FPGA_JTAG_TARGET`, and `COYOTE_NIX_HW_SERVER_PORT`. It deliberately preserves `FDEV_NAME` for build target selection. Set `DOCTOR_CLUSTER_XILINX_HOST` to override hostname detection.
+`hostFpgaEnvShellFragment` is a shell fragment for dev shells. At shell-entry time it detects the short hostname and current `FDEV_NAME`, clears inherited inventory-derived hardware facts, and then exports the matching Doctor host facts such as `FPGA_VENDOR`, `FPGA_BDF`, `FPGA_PART_HINT`, `TARGET_PLATFORM`, `FPGA_JTAG_TARGET`, `COYOTE_NIX_HW_SERVER_PORT`, `FPGA_ROOT_PORT` and `FPGA_NIX_HOT_RESET_RESCAN_METHOD`. It deliberately preserves `FDEV_NAME` for build target selection. Set `DOCTOR_CLUSTER_XILINX_HOST` to override hostname detection.
+
+Each FPGA in `hosts.<host>.fpgas.<fpga>` (also returned by `getFpga`) can carry these PCIe and
+console facts. A fact that is not set is unknown; tools should not assume a default for it.
+
+| Fact | Meaning |
+| --- | --- |
+| `rootPort` | BDF of the PCIe port directly above the FPGA |
+| `rescanMethod` | How fpga-nix `hot-reset` rediscovers the FPGA: `endpoint` (remove the endpoint, rescan the port's bus) or `root-port` (remove the port, rescan its parent bus, which also resizes the port's windows). `root-port` is only set where nothing else sits behind the port. |
+| `uarts` | The board's USB UARTs as `{ device; role; }`, with stable `/dev/serial/by-id` paths. `role` is set where known; `uart0` is the Versal PS UART0 (PLM, U-Boot and Linux console). |
+| `expectedDriver` | The driver the FPGA is normally bound to, for checking that a rescan did not change its binding |
+| `otherFpgas` | The host's other FPGAs with a BDF, as `{ name; bdf; expectedDriver; }` |
 
 ### Generic Xilinx build and simulation environment
 
@@ -189,6 +200,22 @@ on Amy, Clara, and Rose:
 | `rose.u280` | `0000:e1:00.0` | `217702174005` |
 | `rose.v80` | `0000:81:00.0` | `XFL1EZVSAG4S` |
 | `xavier.agilex7` | none | `AGIPCIe8020401` |
+
+The PCIe and UART facts of amy and rose were checked read-only on 2026-12-30 with `lspci -D`,
+sysfs and `/dev/serial/by-id`:
+
+| Entry | Root port | Rescan method | UARTs (`/dev/serial/by-id`) | Expected driver |
+| --- | --- | --- | --- | --- |
+| `amy.u280` | `0000:e0:03.1` | unknown | `usb-Xilinx_A-U280-P32G_21770327N005-if0{1,2,3}-port0` | `loom_coyote` (another user's) |
+| `amy.v80` | `0000:80:01.1` | unknown | `usb-Xilinx_A-V80_XFL1A3A2MN3U-if0{1,2,3}-port0`, `if02` is UART0 | unknown |
+| `rose.u280` | `0000:e0:03.1` | unknown | `usb-Xilinx_A-U280-P32G_217702174005-if0{1,2,3}-port0` | unknown (was `loom_coyote`, unbound now) |
+| `rose.v80` | `0000:80:01.1` | `root-port` | `usb-Xilinx_A-V80_XFL1EZVSAG4S-if0{1,2,3}-port0`, `if02` is UART0 | unknown |
+
+Each root port has only its FPGA behind it, and these are the only FPGAs (vendors `10ee` and
+`1172`) on both hosts. rose's V80 needs `root-port` after an image with other BARs: the
+endpoint rescan leaves a BAR unassigned because the port keeps its old window
+(TUM-DSE/coyote-nix#10). UART0 is `if02` on both V80s; the roles of the other UARTs are not
+known yet.
 
 Xavier's Agilex 7 development kit is only connected over JTAG so far. `jtagconfig` lists its
 on-board cable as `AGI FPGA Development Kit` with an `AGIB027R29A` device, which is what

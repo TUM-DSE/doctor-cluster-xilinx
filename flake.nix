@@ -52,6 +52,7 @@
               export COYOTE_NIX_TARGET_PLATFORM=stale-coyote-target COYOTE_NIX_PLATFORM=stale-platform
               export FPGA_JTAG_TARGET=stale-jtag
               export COYOTE_NIX_HW_SERVER_PORT=9991 COYOTE_NIX_CS_SERVER_PORT=9992 HW_SERVER_PORT=9993
+              export FPGA_ROOT_PORT=stale-port FPGA_NIX_HOT_RESET_RESCAN_METHOD=stale-method
             }
             assert_hardware_facts_cleared() {
               test -z "''${FPGA_VENDOR:-}"
@@ -60,6 +61,7 @@
               test -z "''${COYOTE_NIX_PLATFORM:-}"
               test -z "''${FPGA_JTAG_TARGET:-}" && test -z "''${COYOTE_NIX_HW_SERVER_PORT:-}"
               test -z "''${COYOTE_NIX_CS_SERVER_PORT:-}" && test -z "''${HW_SERVER_PORT:-}"
+              test -z "''${FPGA_ROOT_PORT:-}" && test -z "''${FPGA_NIX_HOT_RESET_RESCAN_METHOD:-}"
             }
             (
               export DOCTOR_CLUSTER_XILINX_HOST=amy FDEV_NAME=v80
@@ -70,6 +72,8 @@
               test "$FPGA_BDF" = "0000:81:00.0"
               test "$FPGA_PART_HINT" = "xcv80"
               test "$TARGET_PLATFORM" = "versal"
+              test "$FPGA_ROOT_PORT" = "0000:80:01.1"
+              test -z "''${FPGA_NIX_HOT_RESET_RESCAN_METHOD:-}"
               test -z "''${FPGA_JTAG_TARGET:-}"
               test -z "''${COYOTE_NIX_HW_SERVER_PORT:-}"
               test -z "''${COYOTE_NIX_CS_SERVER_PORT:-}"
@@ -128,6 +132,14 @@
             test "${doctorContext.hosts.rose.fpgas.u280.simXilinxVersion}" = "2022.2"
             test "${doctorContext.hosts.rose.fpgas.v80.jtagTarget}" = "XFL1EZVSAG4SA"
             test "${doctorContext.hosts.rose.fpgas.v80.hwServerPort}" = "3122"
+            (
+              export DOCTOR_CLUSTER_XILINX_HOST=rose FDEV_NAME=v80
+              stale_hardware_facts
+              ${doctorContext.hostFpgaEnvShellFragment}
+              test "$FPGA_BDF" = "0000:81:00.0"
+              test "$FPGA_ROOT_PORT" = "0000:80:01.1"
+              test "$FPGA_NIX_HOT_RESET_RESCAN_METHOD" = root-port
+            )
             grep -q 'rose:v80)' <<'EOF'
             ${doctorContext.hostFpgaEnvShellFragment}
             EOF
@@ -136,6 +148,39 @@
             EOF
             touch $out
           '';
+
+          # Every FPGA fact has the expected form, so tools can rely on it.
+          board-facts =
+            let
+              bdfRe = "[[:xdigit:]]{4}:[[:xdigit:]]{2}:[[:xdigit:]]{2}\\.[0-7]";
+              isBdf = value: builtins.match bdfRe value != null;
+              checkFpga =
+                hostName: fpgaName: fpga:
+                let
+                  where = "${hostName}.${fpgaName}";
+                in
+                assert lib.assertMsg (fpga ? bdf -> isBdf fpga.bdf) "${where}: bad bdf";
+                assert lib.assertMsg (fpga ? rootPort -> isBdf fpga.rootPort) "${where}: bad rootPort";
+                assert lib.assertMsg (
+                  fpga ? rootPort -> fpga ? bdf && fpga.rootPort != fpga.bdf
+                ) "${where}: rootPort without a distinct bdf";
+                assert lib.assertMsg (lib.all (uart: lib.hasPrefix "/dev/" uart.device) (
+                  fpga.uarts or [ ]
+                )) "${where}: UART device outside /dev";
+                assert lib.assertMsg (lib.all (
+                  other: isBdf other.bdf && other.bdf != fpga.bdf or null
+                ) fpga.otherFpgas) "${where}: bad otherFpgas";
+                true;
+              checked = lib.all lib.id (
+                lib.flatten (
+                  lib.mapAttrsToList (
+                    hostName: host: lib.mapAttrsToList (checkFpga hostName) host.fpgas
+                  ) doctorContext.hosts
+                )
+              );
+            in
+            assert checked;
+            pkgs.runCommand "doctor-cluster-xilinx-board-facts" { } "touch $out";
 
           # The Xilinx shell must not depend on doctor-cluster-config, so that updating it does not
           # rebuild FPGA images. The driver kernels must still come from it.
